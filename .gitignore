@@ -1,0 +1,4 @@
+node_modules/
+pixelhook/
+playwright-report/
+test-results/

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Checkout · Fern &amp; Pot</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="logo" href="/">Fern &amp; Pot</a>
+      <a href="/cart">Cart (<span data-cart-count>0</span>)</a>
+    </header>
+    <main>
+      <h1>Checkout</h1>
+      <form data-checkout novalidate>
+        <label>Name <input name="name" autocomplete="name" required /></label>
+        <label>Email <input name="email" type="email" autocomplete="email" required /></label>
+        <label>Address <input name="address" autocomplete="street-address" required /></label>
+        <p class="error" role="alert" hidden></p>
+        <button>Place order</button>
+      </form>
+    </main>
+    <footer>Orders placed today ship on <span data-ship-date></span>.</footer>
+  </body>
+</html>
