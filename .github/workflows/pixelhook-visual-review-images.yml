@@ -1,0 +1,168 @@
+name: Pixelhook visual review of images
+
+on:
+  # No `paths` here: use the ones below. GitHub would start no workflow, and a required check would wait forever.
+  pull_request:
+    # `edited` is for a new base branch. Other edits, such as of the title, build nothing.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches: [main]
+  # Only used with a merge queue.
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pixelhook-visual-review-images-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+env:
+  # Each entry is a project in Pixelhook. "output" is the folder where its tests write their screenshots. "paths" is
+  # optional: a pull request that changes nothing in them skips the tests, and the check passes. List everything the
+  # pages depend on, such as shared packages and the lockfile. An empty list runs the tests on every pull request.
+  PROJECTS: |
+    [
+      {
+        "id": "prj_bb5124b9c2b840977188",
+        "name": "playwright",
+        "test": "npm test",
+        "output": "pixelhook",
+        "paths": []
+      }
+    ]
+
+jobs:
+  # Asks Pixelhook what to build. The checks of all other projects pass.
+  plan:
+    # Skips drafts, forks (GitHub gives them no identity token), and edits that keep the base branch.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'edited' || github.event.changes.base))
+    runs-on: ubuntu-latest
+    permissions:
+      # Lets the job prove to Pixelhook which repository, branch and pull request it runs for. Gives no access to anything.
+      id-token: write
+    outputs:
+      projects: ${{ steps.plan.outputs.projects }}
+    steps:
+      - name: Ask Pixelhook what to build
+        id: plan
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -o pipefail
+          identity=$(curl --silent --show-error --fail --retry 3 \
+            --header "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=pixelhook-visual-review" | jq -r .value)
+          echo "::add-mask::$identity"
+          jq '{projects: map({id, paths: (.paths // [])})}' <<< "$PROJECTS" > request.json
+          curl --silent --show-error --fail-with-body --retry 5 --output plan.json \
+            --header "X-Pixelhook-GitHub-Identity: $identity" \
+            --header "Content-Type: application/json" \
+            --data @request.json \
+            --url-query "commit=$COMMIT" \
+            "https://pixelhook.dev/api/v1/visual-reviews/plan" || { cat plan.json; exit 1; }
+          projects=$(jq -c --slurpfile plan plan.json 'map(select(.id | IN($plan[0].build[])))' <<< "$PROJECTS")
+          echo "projects=$projects" >> "$GITHUB_OUTPUT"
+          echo "To build: $(jq -r 'map(.name) | join(", ")' <<< "$projects")" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.projects != '[]'
+    name: Test ${{ matrix.project.name }} (${{ matrix.shard }})
+    # Fonts differ between runner images, so don't use ubuntu-latest: it would change every screenshot one day.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.plan.outputs.projects) }}
+        # To run the tests in four parts: [1, 2, 3, 4], with --shard=$SHARD/4 at the end of each "test".
+        shard: [1]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: ${{ matrix.project.test }}
+        env:
+          SHARD: ${{ matrix.shard }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: images-${{ matrix.project.id }}-${{ matrix.shard }}
+          path: ${{ matrix.project.output }}
+          if-no-files-found: ignore
+          retention-days: 1
+
+  upload:
+    # Only after all tests passed: the screenshots of a part that failed would look removed.
+    needs: [plan, test]
+    name: Upload ${{ matrix.project.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        project: ${{ fromJSON(needs.plan.outputs.projects) }}
+    permissions:
+      # Lets the job prove to Pixelhook which repository, branch and pull request it runs for. Gives no access to anything.
+      id-token: write
+    steps:
+      # Puts the parts of the tests together again.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: images-${{ matrix.project.id }}-*
+          path: images
+          merge-multiple: true
+      - name: Upload to Pixelhook
+        env:
+          PROJECT: ${{ matrix.project.id }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          API: https://pixelhook.dev/api/v1/visual-reviews
+        run: |
+          # Answers with the images that Pixelhook doesn't have or, when it has them all, with the new build.
+          send_list() {
+            set -o pipefail
+            identity=$(curl --silent --show-error --fail --retry 3 \
+              --header "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=pixelhook-visual-review" | jq -r .value)
+            echo "::add-mask::$identity"
+            curl --silent --show-error --fail-with-body --retry 5 --output answer.json \
+              --header "X-Pixelhook-GitHub-Identity: $identity" \
+              --header "Content-Type: application/json" \
+              --data @list.json \
+              --url-query "projectId=$PROJECT" \
+              --url-query "commit=$COMMIT" \
+              --url-query "source=images" \
+              "$API/builds" || { cat answer.json; exit 1; }
+          }
+          send_image() {
+            curl --silent --show-error --fail-with-body --retry 5 --globoff \
+              --header "X-Pixelhook-Upload-Token: $UPLOAD_TOKEN" \
+              --header "Content-Type: image/png" \
+              --upload-file "images/$2" \
+              "$API/images/$1" || { echo; echo "::error::Could not upload $2"; return 1; }
+          }
+          export -f send_image
+
+          mkdir -p images
+          (cd images && find . -type f -name '*.png' -printf '%P\0' | sort -z | xargs -0 --no-run-if-empty sha256sum -z) |
+            jq -Rs '{images: split("\u0000") | map(select(. != "") | {sha256: .[:64], path: .[66:]})}' > list.json
+          send_list
+          if jq -e .missing answer.json > /dev/null; then
+            UPLOAD_TOKEN=$(jq -r .uploadToken answer.json)
+            echo "::add-mask::$UPLOAD_TOKEN"
+            export UPLOAD_TOKEN
+            echo "Uploading $(jq '.missing | length' answer.json) of $(jq '.images | length' list.json) images"
+            jq -j '.missing[] | .sha256, "\u0000", .path, "\u0000"' answer.json |
+              xargs -0 -n 2 -P 6 bash -c 'send_image "$@"' _
+            send_list
+          fi
+          jq -e .reviewUrl answer.json > /dev/null || { echo "::error::Some images are still missing. Run this job again."; exit 1; }
+          echo "Visual review: $(jq -r .reviewUrl answer.json)" | tee -a "$GITHUB_STEP_SUMMARY"
