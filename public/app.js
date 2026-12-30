@@ -1,6 +1,6 @@
 const PRODUCTS = [
   { id: "fern", name: "Boston fern", price: 18, color: "#5a8f5c" },
-  { id: "cactus", name: "Small cactus", price: 9, color: "#7aa35a" },
+  { id: "cactus", name: "Small cactus", price: 9, color: "#c98a3c" },
   { id: "monstera", name: "Monstera", price: 32, color: "#2f6b4a" },
 ];
 
